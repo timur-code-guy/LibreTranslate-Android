@@ -5,10 +5,10 @@ plugins {
 }
 
 android { namespace = "com.libretranslate.app"; compileSdk = 35
-    defaultConfig { applicationId = "com.libretranslate.app"; minSdk = 26; targetSdk = 35; versionCode = 1; versionName = "1.0.0" }
+    defaultConfig { applicationId = "com.libretranslate.app"; minSdk = 26; targetSdk = 35; versionCode = 2; versionName = "1.0.1" }
     signingConfigs { create("release") { storeFile = rootProject.file("signing/release.jks"); storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD"); keyAlias = System.getenv("ANDROID_KEY_ALIAS"); keyPassword = System.getenv("ANDROID_KEY_PASSWORD") } }
     buildTypes { release { signingConfig = signingConfigs.getByName("release"); isMinifyEnabled = false } }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
