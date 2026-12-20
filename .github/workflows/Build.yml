@@ -28,21 +28,27 @@ jobs:
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set +x
           test -n "$ANDROID_KEYSTORE_BASE64"
           test -n "$ANDROID_KEYSTORE_PASSWORD"
-          test -n "$ANDROID_KEY_ALIAS"
           test -n "$ANDROID_KEY_PASSWORD"
           mkdir -p signing
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > signing/release.jks
           chmod 600 signing/release.jks
+          if ! KEY_ALIAS="$(printf '%s\n' "$ANDROID_KEYSTORE_PASSWORD" | keytool -list -v -keystore signing/release.jks 2>/dev/null | awk -F': ' '/^Alias name: / && !found { print $2; found = 1 } END { if (!found) exit 1 }')"; then
+            echo "::error::Could not read a signing key alias from the keystore."
+            exit 1
+          fi
+          if [[ ! "$KEY_ALIAS" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "::error::Keystore alias contains unsupported characters."
+            exit 1
+          fi
+          printf 'ANDROID_KEY_ALIAS=%s\n' "$KEY_ALIAS" >> "$GITHUB_ENV"
       - name: Build signed release APK
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           set +x
