@@ -104,7 +104,7 @@ private fun TranslatorScreen(model: TranslatorViewModel) {
 private fun LanguagePicker(label: String, selected: String, choices: List<Language>, modifier: Modifier, onSelect: (String) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     ExposedDropdownMenuBox(expanded = expanded, onExpandedChange = { expanded = it }, modifier = modifier) {
-        OutlinedTextField(value = choices.firstOrNull { it.code == selected }?.name ?: selected, onValueChange = {}, readOnly = true, label = { Text(label) }, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded) }, modifier = Modifier.menuAnchor().fillMaxWidth(), singleLine = true)
+        OutlinedTextField(value = choices.firstOrNull { it.code == selected }?.name ?: selected, onValueChange = {}, readOnly = true, label = { Text(label) }, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded) }, modifier = Modifier.menuAnchor(MenuAnchorType.PrimaryNotEditable, enabled = true).fillMaxWidth(), singleLine = true)
         ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
             choices.forEach { language -> DropdownMenuItem(text = { Text(language.name) }, onClick = { onSelect(language.code); expanded = false }) }
         }
