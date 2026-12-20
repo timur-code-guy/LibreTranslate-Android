@@ -106,7 +106,9 @@ class LibreTranslateApi {
 
     private fun isEmojiFake(value: String): Boolean {
         val emojis = setOf("😂", "🤪", "😜", "🤣", "😹", "🐒", "🙈", "🤡", "🥸", "😆", "🥴", "🐸", "🐤", "🐒🙊", "👀", "💩", "🤯", "😛", "🤥", "👻")
-        return value.isNotBlank() && value.codePoints().toArray().allMatch { Character.isWhitespace(it) || emojis.contains(String(Character.toChars(it))) }
+        return value.isNotBlank() && value.codePoints().toArray().all { codePoint ->
+            Character.isWhitespace(codePoint) || emojis.contains(String(Character.toChars(codePoint)))
+        }
     }
 
     private fun JSONArray.strings(): List<String> = (0 until length()).map { getString(it) }
