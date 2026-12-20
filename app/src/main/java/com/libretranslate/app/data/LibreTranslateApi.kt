@@ -96,7 +96,7 @@ class LibreTranslateApi {
         val context = Context.enter()
         val encoded = try {
             context.optimizationLevel = -1
-            val scope = context.initStandardObjects()
+            val scope = context.initSafeStandardObjects()
             context.evaluateString(scope, "var self={};var navigator={webdriver:false};$expression;self", "secret", 1, null)
             val self = ScriptableObject.getProperty(scope, "self") as org.mozilla.javascript.Scriptable
             Context.toString(ScriptableObject.getProperty(self, "apiSecret"))
