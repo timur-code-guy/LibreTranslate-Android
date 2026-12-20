@@ -1,0 +1,98 @@
+package com.libretranslate.app.data
+
+import android.util.Base64
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.Cookie
+import okhttp3.CookieJar
+import okhttp3.HttpUrl
+import okhttp3.MultipartBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
+import org.json.JSONObject
+import org.mozilla.javascript.Context
+import org.mozilla.javascript.ScriptableObject
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+data class Language(val code: String, val name: String, val targets: List<String>)
+
+class LibreTranslateApi {
+    private val base = "https://libretranslate.com"
+    private val userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    private val cookieLock = Any()
+    private val client = OkHttpClient.Builder().cookieJar(object : CookieJar {
+        private val store = mutableMapOf<String, List<Cookie>>()
+        override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) = synchronized(cookieLock) { store[url.host] = cookies }
+        override fun loadForRequest(url: HttpUrl): List<Cookie> = synchronized(cookieLock) { store[url.host].orEmpty().filter { it.matches(url) } }
+    }).connectTimeout(20, TimeUnit.SECONDS).build()
+    @Volatile private var secret: String? = null
+    private val translationMutex = Mutex()
+
+    suspend fun languages(): List<Language> = withContext(Dispatchers.IO) {
+        val request = Request.Builder().url("$base/languages").header("User-Agent", userAgent).build()
+        client.newCall(request).execute().use { response ->
+            check(response.isSuccessful) { "Could not load languages" }
+            val array = JSONArray(response.body!!.string())
+            (0 until array.length()).map { index ->
+                val item = array.getJSONObject(index)
+                Language(item.getString("code"), item.getString("name"), item.getJSONArray("targets").strings())
+            }
+        }
+    }
+
+    suspend fun translate(text: String, source: String, target: String): String = translationMutex.withLock { withContext(Dispatchers.IO) {
+        repeat(2) { attempt ->
+            val currentSecret = secret ?: createSecret().also { secret = it }
+            val body = MultipartBody.Builder().setType(MultipartBody.FORM)
+                .addFormDataPart("q", text).addFormDataPart("source", source).addFormDataPart("target", target)
+                .addFormDataPart("format", "text").addFormDataPart("alternatives", "3")
+                .addFormDataPart("api_key", "").addFormDataPart("secret", currentSecret).build()
+            val request = Request.Builder().url("$base/translate").header("User-Agent", userAgent)
+                .header("Origin", base).header("Referer", "$base/").post(body).build()
+            val response = client.newCall(request).execute()
+            val code = response.code
+            val data = response.use { JSONObject(it.body?.string().orEmpty()) }
+            val translation = data.optString("translatedText")
+            if (code == 400 || isEmojiFake(translation)) {
+                if (attempt == 0) { secret = null; return@repeat }
+            } else if (data.has("error")) error(data.getString("error"))
+            else if (code !in 200..299) error("Translation failed ($code)")
+            else return@withContext translation
+        }
+        error("Translation could not be verified. Please try again.")
+    } }
+
+    private fun createSecret(): String {
+        val home = Request.Builder().url("$base/").header("User-Agent", userAgent).build()
+        client.newCall(home).execute().use { check(it.isSuccessful) { "Could not start translation session" }; it.body?.string() }
+        val request = Request.Builder().url("$base/js/app.js?v=1.10.0").header("User-Agent", userAgent).build()
+        val script = client.newCall(request).execute().use { check(it.isSuccessful) { "Could not load translation session" }; it.body!!.string() }
+        val start = script.indexOf("self[_=String.fromCharCode")
+        check(start >= 0) { "Secret block not found" }
+        var depth = 0
+        var end = -1
+        for (index in start until script.length) {
+            when (script[index]) { '(' -> depth++; ')' -> depth--; ';' -> if (depth <= 0) { end = index; break } }
+        }
+        check(end >= 0) { "Secret block is incomplete" }
+        val expression = script.substring(start, end + 1)
+        val context = Context.enter()
+        val encoded = try {
+            context.optimizationLevel = -1
+            val scope = context.initStandardObjects()
+            context.evaluateString(scope, "var self={};var navigator={webdriver:false};$expression;self", "secret", 1, null)
+            ScriptableObject.getProperty(ScriptableObject.getProperty(scope, "self") as org.mozilla.javascript.Scriptable, "apiSecret") as String
+        } finally { Context.exit() }
+        return String(Base64.decode(encoded, Base64.DEFAULT), Charsets.UTF_8).also { check(it.length == 7) { "Translation session secret is invalid" } }
+    }
+
+    private fun isEmojiFake(value: String): Boolean {
+        val emojis = setOf("😂", "🤪", "😜", "🤣", "😹", "🐒", "🙈", "🤡", "🥸", "😆", "🥴", "🐸", "🐤", "🐒🙊", "👀", "💩", "🤯", "😛", "🤥", "👻")
+        return value.isNotBlank() && value.codePoints().toArray().allMatch { Character.isWhitespace(it) || emojis.contains(String(Character.toChars(it))) }
+    }
+
+    private fun JSONArray.strings(): List<String> = (0 until length()).map { getString(it) }
+}
