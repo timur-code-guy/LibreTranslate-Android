@@ -22,6 +22,7 @@ import androidx.lifecycle.viewModelScope
 import com.libretranslate.app.data.Language
 import com.libretranslate.app.data.LibreTranslateApi
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -37,13 +38,33 @@ class TranslatorViewModel : ViewModel() {
     var input by mutableStateOf(""); var output by mutableStateOf("")
     var loading by mutableStateOf(false); var error by mutableStateOf<String?>(null)
 
-    init { viewModelScope.launch { runCatching { api.languages() }.onSuccess { languages = it }.onFailure { error = it.message } } }
+    init {
+        viewModelScope.launch {
+            try {
+                languages = api.languages()
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                error = exception.message ?: "Could not load languages"
+            }
+        }
+    }
     fun translate() {
         if (input.isBlank() || loading) return
+        val text = input
+        val sourceLanguage = source
+        val targetLanguage = target
         viewModelScope.launch {
             loading = true; error = null
-            runCatching { api.translate(input, source, target) }.onSuccess { output = it }.onFailure { error = it.message }
-            loading = false
+            try {
+                output = api.translate(text, sourceLanguage, targetLanguage)
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                error = exception.message ?: "Translation failed"
+            } finally {
+                loading = false
+            }
         }
     }
     fun swap() { if (source != "auto") { val old = source; source = target; target = old } }

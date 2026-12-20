@@ -25,8 +25,20 @@ class LibreTranslateApi {
     private val cookieLock = Any()
     private val client = OkHttpClient.Builder().cookieJar(object : CookieJar {
         private val store = mutableMapOf<String, List<Cookie>>()
-        override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) = synchronized(cookieLock) { store[url.host] = cookies }
-        override fun loadForRequest(url: HttpUrl): List<Cookie> = synchronized(cookieLock) { store[url.host].orEmpty().filter { it.matches(url) } }
+        override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+            synchronized(cookieLock) {
+                val now = System.currentTimeMillis()
+                val replacements = cookies.map { Triple(it.name, it.domain, it.path) }.toSet()
+                val existing = store[url.host].orEmpty().filter { cookie ->
+                    cookie.expiresAt > now && Triple(cookie.name, cookie.domain, cookie.path) !in replacements
+                }
+                val updated = existing + cookies.filter { it.expiresAt > now }
+                if (updated.isEmpty()) store.remove(url.host) else store[url.host] = updated
+            }
+        }
+        override fun loadForRequest(url: HttpUrl): List<Cookie> = synchronized(cookieLock) {
+            store[url.host].orEmpty().filter { it.expiresAt > System.currentTimeMillis() && it.matches(url) }
+        }
     }).connectTimeout(20, TimeUnit.SECONDS).build()
     @Volatile private var secret: String? = null
     private val translationMutex = Mutex()
@@ -58,9 +70,11 @@ class LibreTranslateApi {
             val translation = data.optString("translatedText")
             if (code == 400 || isEmojiFake(translation)) {
                 if (attempt == 0) { secret = null; return@repeat }
-            } else if (data.has("error")) error(data.getString("error"))
-            else if (code !in 200..299) error("Translation failed ($code)")
-            else return@withContext translation
+                error(data.optString("error").ifBlank { "Translation could not be verified. Please try again." })
+            }
+            if (data.has("error")) error(data.getString("error"))
+            if (code !in 200..299) error("Translation failed ($code)")
+            return@withContext translation
         }
         error("Translation could not be verified. Please try again.")
     } }
@@ -84,7 +98,8 @@ class LibreTranslateApi {
             context.optimizationLevel = -1
             val scope = context.initStandardObjects()
             context.evaluateString(scope, "var self={};var navigator={webdriver:false};$expression;self", "secret", 1, null)
-            ScriptableObject.getProperty(ScriptableObject.getProperty(scope, "self") as org.mozilla.javascript.Scriptable, "apiSecret") as String
+            val self = ScriptableObject.getProperty(scope, "self") as org.mozilla.javascript.Scriptable
+            Context.toString(ScriptableObject.getProperty(self, "apiSecret"))
         } finally { Context.exit() }
         return String(Base64.decode(encoded, Base64.DEFAULT), Charsets.UTF_8).also { check(it.length == 7) { "Translation session secret is invalid" } }
     }
