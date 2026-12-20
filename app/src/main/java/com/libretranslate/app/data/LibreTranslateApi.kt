@@ -20,6 +20,12 @@ import kotlinx.coroutines.sync.withLock
 data class Language(val code: String, val name: String, val targets: List<String>)
 
 class LibreTranslateApi {
+    companion object {
+        const val MAX_TRANSLATION_CHARS = 10_000
+        private const val MAX_COOKIES_PER_HOST = 64
+        private val fakeEmojiResponses = setOf("😂", "🤪", "😜", "🤣", "😹", "🐒", "🙈", "🤡", "🥸", "😆", "🥴", "🐸", "🐤", "🐒🙊", "👀", "💩", "🤯", "😛", "🤥", "👻")
+    }
+
     private val base = "https://libretranslate.com"
     private val userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     private val cookieLock = Any()
@@ -33,13 +39,17 @@ class LibreTranslateApi {
                     cookie.expiresAt > now && Triple(cookie.name, cookie.domain, cookie.path) !in replacements
                 }
                 val updated = existing + cookies.filter { it.expiresAt > now }
-                if (updated.isEmpty()) store.remove(url.host) else store[url.host] = updated
+                if (updated.isEmpty()) store.remove(url.host) else store[url.host] = updated.takeLast(MAX_COOKIES_PER_HOST)
             }
         }
         override fun loadForRequest(url: HttpUrl): List<Cookie> = synchronized(cookieLock) {
             store[url.host].orEmpty().filter { it.expiresAt > System.currentTimeMillis() && it.matches(url) }
         }
-    }).connectTimeout(20, TimeUnit.SECONDS).build()
+    }).connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
+        .callTimeout(30, TimeUnit.SECONDS)
+        .build()
     @Volatile private var secret: String? = null
     private val translationMutex = Mutex()
 
@@ -47,7 +57,7 @@ class LibreTranslateApi {
         val request = Request.Builder().url("$base/languages").header("User-Agent", userAgent).build()
         client.newCall(request).execute().use { response ->
             check(response.isSuccessful) { "Could not load languages" }
-            val array = JSONArray(response.body!!.string())
+            val array = JSONArray(response.body?.string() ?: error("Empty language list response"))
             (0 until array.length()).map { index ->
                 val item = array.getJSONObject(index)
                 Language(item.getString("code"), item.getString("name"), item.getJSONArray("targets").strings())
@@ -55,7 +65,10 @@ class LibreTranslateApi {
         }
     }
 
-    suspend fun translate(text: String, source: String, target: String): String = translationMutex.withLock { withContext(Dispatchers.IO) {
+    suspend fun translate(text: String, source: String, target: String): String {
+        require(text.isNotBlank()) { "Text to translate cannot be empty" }
+        require(text.length <= MAX_TRANSLATION_CHARS) { "Text exceeds the $MAX_TRANSLATION_CHARS character limit" }
+        return translationMutex.withLock { withContext(Dispatchers.IO) {
         repeat(2) { attempt ->
             val currentSecret = secret ?: createSecret().also { secret = it }
             val body = MultipartBody.Builder().setType(MultipartBody.FORM)
@@ -77,7 +90,8 @@ class LibreTranslateApi {
             return@withContext translation
         }
         error("Translation could not be verified. Please try again.")
-    } }
+        } }
+    }
 
     private fun createSecret(): String {
         val home = Request.Builder().url("$base/").header("User-Agent", userAgent).build()
@@ -105,9 +119,11 @@ class LibreTranslateApi {
     }
 
     private fun isEmojiFake(value: String): Boolean {
-        val emojis = setOf("😂", "🤪", "😜", "🤣", "😹", "🐒", "🙈", "🤡", "🥸", "😆", "🥴", "🐸", "🐤", "🐒🙊", "👀", "💩", "🤯", "😛", "🤥", "👻")
-        return value.isNotBlank() && value.codePoints().toArray().all { codePoint ->
-            Character.isWhitespace(codePoint) || emojis.contains(String(Character.toChars(codePoint)))
+        val normalized = value.trim()
+        if (normalized.isEmpty()) return false
+        if (normalized in fakeEmojiResponses) return true
+        return normalized.codePoints().toArray().all { codePoint ->
+            Character.isWhitespace(codePoint) || String(Character.toChars(codePoint)) in fakeEmojiResponses
         }
     }
 

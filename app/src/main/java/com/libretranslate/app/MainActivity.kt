@@ -37,11 +37,13 @@ class TranslatorViewModel : ViewModel() {
     var source by mutableStateOf("auto"); var target by mutableStateOf("en")
     var input by mutableStateOf(""); var output by mutableStateOf("")
     var loading by mutableStateOf(false); var error by mutableStateOf<String?>(null)
+    var errorResourceId by mutableStateOf<Int?>(null)
 
     init {
         viewModelScope.launch {
             try {
                 languages = api.languages()
+                if (languages.none { it.code == target }) target = languages.firstOrNull()?.code ?: target
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: Exception) {
@@ -50,24 +52,32 @@ class TranslatorViewModel : ViewModel() {
         }
     }
     fun translate() {
-        if (input.isBlank() || loading) return
+        if (input.isBlank() || input.length > LibreTranslateApi.MAX_TRANSLATION_CHARS || loading) return
         val text = input
         val sourceLanguage = source
         val targetLanguage = target
         viewModelScope.launch {
-            loading = true; error = null
+            loading = true; error = null; errorResourceId = null
             try {
                 output = api.translate(text, sourceLanguage, targetLanguage)
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: Exception) {
                 error = exception.message ?: "Translation failed"
+            } catch (_: LinkageError) {
+                errorResourceId = R.string.engine_error
             } finally {
                 loading = false
             }
         }
     }
-    fun swap() { if (source != "auto") { val old = source; source = target; target = old } }
+    fun swap() {
+        if (source == "auto") return
+        val oldSource = source
+        source = target
+        val allowedTargets = languages.firstOrNull { it.code == source }?.targets.orEmpty()
+        target = if (oldSource in allowedTargets) oldSource else allowedTargets.firstOrNull() ?: oldSource
+    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -81,13 +91,14 @@ private fun TranslatorScreen(model: TranslatorViewModel) {
             if (model.languages.isEmpty() && model.error == null) LinearProgressIndicator(Modifier.fillMaxWidth())
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 LanguagePicker(stringResource(R.string.from), model.source, sourceChoices, Modifier.weight(1f)) { model.source = it; val nextTargets = if (it == "auto") model.languages else model.languages.filter { language -> language.code in model.languages.firstOrNull { item -> item.code == it }?.targets.orEmpty() }; if (model.target !in nextTargets.map { language -> language.code }) model.target = nextTargets.firstOrNull()?.code ?: model.target }
-                IconButton(onClick = model::swap, enabled = model.source != "auto") { Icon(Icons.Default.SwapHoriz, "Swap languages") }
+                IconButton(onClick = model::swap, enabled = model.source != "auto") { Icon(Icons.Default.SwapHoriz, stringResource(R.string.swap_languages)) }
                 LanguagePicker(stringResource(R.string.to), model.target, targetChoices, Modifier.weight(1f)) { model.target = it }
             }
-            OutlinedTextField(value = model.input, onValueChange = { model.input = it }, modifier = Modifier.fillMaxWidth().heightIn(min = 170.dp), label = { Text(stringResource(R.string.input_label)) }, placeholder = { Text(stringResource(R.string.input_hint)) }, shape = MaterialTheme.shapes.large)
+            OutlinedTextField(value = model.input, onValueChange = { if (it.length <= LibreTranslateApi.MAX_TRANSLATION_CHARS) model.input = it }, modifier = Modifier.fillMaxWidth().heightIn(min = 170.dp, max = 320.dp), label = { Text(stringResource(R.string.input_label)) }, placeholder = { Text(stringResource(R.string.input_hint)) }, supportingText = { Text(stringResource(R.string.character_count, model.input.length, LibreTranslateApi.MAX_TRANSLATION_CHARS)) }, shape = MaterialTheme.shapes.large)
             Button(onClick = model::translate, enabled = !model.loading && model.input.isNotBlank() && model.languages.isNotEmpty(), modifier = Modifier.fillMaxWidth().height(54.dp), shape = MaterialTheme.shapes.large) {
                 if (model.loading) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp) else Text(stringResource(R.string.translate))
             }
+            model.errorResourceId?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
             model.error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
             ElevatedCard(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.extraLarge) {
                 Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
