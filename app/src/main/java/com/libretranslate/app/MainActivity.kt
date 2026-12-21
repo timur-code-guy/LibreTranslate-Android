@@ -15,6 +15,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -240,6 +241,7 @@ private fun TranslatorScreen(
 ) {
     val clipboard = LocalClipboardManager.current
     var settingsOpen by remember { mutableStateOf(false) }
+    var inputFocused by remember { mutableStateOf(false) }
     val sourceChoices = listOf(
         Language("auto", stringResource(R.string.auto_detect), model.languages.map { it.code })
     ) + model.languages
@@ -310,23 +312,22 @@ private fun TranslatorScreen(
                     onSelect = model::selectTarget
                 )
             }
-            Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(stringResource(R.string.input_label), style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
-                Text(
-                    stringResource(R.string.character_count, model.input.length, LibreTranslateApi.MAX_TRANSLATION_CHARS),
-                    style = MaterialTheme.typography.labelSmall,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.width(76.dp)
-                )
-                Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                    Text(stringResource(R.string.translation), style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
-                    if (model.translating) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
-                    IconButton(
-                        onClick = { clipboard.setText(AnnotatedString(model.output)) },
-                        enabled = model.output.isNotEmpty(),
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Icon(painterResource(R.drawable.ic_copy), contentDescription = stringResource(R.string.copy), modifier = Modifier.size(18.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                    Text(stringResource(R.string.input_label), style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
+                }
+                Row(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(stringResource(R.string.translation), style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
+                    if (model.translating) {
+                        CircularProgressIndicator(Modifier.padding(start = 6.dp).size(18.dp), strokeWidth = 2.dp)
                     }
                 }
             }
@@ -338,21 +339,40 @@ private fun TranslatorScreen(
                 OutlinedTextField(
                     value = model.input,
                     onValueChange = model::updateInput,
-                    modifier = Modifier.weight(1f).heightIn(min = 260.dp, max = 420.dp),
-                    placeholder = { Text(stringResource(R.string.input_hint), style = MaterialTheme.typography.bodySmall) },
+                    modifier = Modifier.weight(1f).heightIn(min = 260.dp, max = 420.dp).onFocusChanged { inputFocused = it.isFocused },
+                    placeholder = {
+                        if (!inputFocused && model.input.isEmpty()) {
+                            Text(stringResource(R.string.input_hint), style = MaterialTheme.typography.bodySmall)
+                        }
+                    },
                     shape = MaterialTheme.shapes.large,
                     textStyle = MaterialTheme.typography.bodyMedium
                 )
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = model.output,
-                        onValueChange = {},
-                        readOnly = true,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 260.dp, max = 420.dp),
-                        placeholder = { Text(stringResource(R.string.output_hint), style = MaterialTheme.typography.bodySmall) },
-                        shape = MaterialTheme.shapes.large,
-                        textStyle = MaterialTheme.typography.bodyMedium
-                    )
+                    Box {
+                        OutlinedTextField(
+                            value = model.output,
+                            onValueChange = {},
+                            enabled = false,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 260.dp, max = 420.dp),
+                            placeholder = { Text(stringResource(R.string.output_hint), style = MaterialTheme.typography.bodySmall) },
+                            shape = MaterialTheme.shapes.large,
+                            textStyle = MaterialTheme.typography.bodyMedium,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                disabledTextColor = MaterialTheme.colorScheme.onSurface,
+                                disabledContainerColor = MaterialTheme.colorScheme.surface,
+                                disabledBorderColor = MaterialTheme.colorScheme.outline,
+                                disabledPlaceholderColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        )
+                        IconButton(
+                            onClick = { clipboard.setText(AnnotatedString(model.output)) },
+                            enabled = model.output.isNotEmpty(),
+                            modifier = Modifier.align(Alignment.BottomEnd).padding(end = 4.dp, bottom = 4.dp).size(36.dp)
+                        ) {
+                            Icon(painterResource(R.drawable.ic_copy), contentDescription = stringResource(R.string.copy), modifier = Modifier.size(18.dp))
+                        }
+                    }
                     model.errorResourceId?.let {
                         Text(stringResource(it), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
                     }
@@ -361,6 +381,12 @@ private fun TranslatorScreen(
                     }
                 }
             }
+            Text(
+                stringResource(R.string.character_count, model.input.length, LibreTranslateApi.MAX_TRANSLATION_CHARS),
+                style = MaterialTheme.typography.labelSmall,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
     }
 }
