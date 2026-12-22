@@ -7,6 +7,8 @@ import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
 import okhttp3.MultipartBody
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -14,6 +16,7 @@ import org.json.JSONObject
 import org.mozilla.javascript.Context
 import org.mozilla.javascript.ScriptableObject
 import java.util.concurrent.TimeUnit
+import java.io.File
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -49,6 +52,11 @@ class LibreTranslateApi {
         .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(20, TimeUnit.SECONDS)
         .callTimeout(30, TimeUnit.SECONDS)
+        .build()
+    private val fileClient = client.newBuilder()
+        .readTimeout(5, TimeUnit.MINUTES)
+        .writeTimeout(2, TimeUnit.MINUTES)
+        .callTimeout(10, TimeUnit.MINUTES)
         .build()
     @Volatile private var secret: String? = null
     private val translationMutex = Mutex()
@@ -92,6 +100,45 @@ class LibreTranslateApi {
         error("Translation could not be verified. Please try again.")
         } }
     }
+
+    suspend fun translateFile(file: File, fileName: String, source: String, target: String): ByteArray =
+        translationMutex.withLock { withContext(Dispatchers.IO) {
+            repeat(2) { attempt ->
+                val currentSecret = secret ?: createSecret().also { secret = it }
+                val body = MultipartBody.Builder().setType(MultipartBody.FORM)
+                    .addFormDataPart("file", fileName, file.asRequestBody("application/octet-stream".toMediaTypeOrNull()))
+                    .addFormDataPart("source", source)
+                    .addFormDataPart("target", target)
+                    .addFormDataPart("api_key", "")
+                    .addFormDataPart("secret", currentSecret)
+                    .build()
+                val request = Request.Builder().url("$base/translate_file")
+                    .header("User-Agent", userAgent)
+                    .header("Origin", base)
+                    .header("Referer", "$base/")
+                    .post(body)
+                    .build()
+                val response = fileClient.newCall(request).execute()
+                val status = response.code
+                val responseText = response.use { it.body?.string().orEmpty() }
+                val result = runCatching { JSONObject(responseText) }.getOrNull()
+                if (status == 400 || result?.has("error") == true && attempt == 0) {
+                    secret = null
+                    if (attempt == 0) return@repeat
+                }
+                if (status !in 200..299 || result?.has("error") == true) {
+                    error(result?.optString("error").orEmpty().ifBlank { "File translation failed ($status)" })
+                }
+                val downloadUrl = result?.optString("translatedFileUrl").orEmpty()
+                check(downloadUrl.startsWith("$base/")) { "Invalid translated file URL" }
+                val download = Request.Builder().url(downloadUrl).header("User-Agent", userAgent).build()
+                fileClient.newCall(download).execute().use { downloaded ->
+                    check(downloaded.isSuccessful) { "Could not download translated file (${downloaded.code})" }
+                    return@withContext downloaded.body?.bytes() ?: error("Translated file is empty")
+                }
+            }
+            error("File translation could not be verified. Please try again.")
+        } }
 
     private fun createSecret(): String {
         val home = Request.Builder().url("$base/").header("User-Agent", userAgent).build()

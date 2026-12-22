@@ -4,6 +4,10 @@ import android.content.Context
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.clickable
@@ -34,12 +38,20 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
+import java.io.FileOutputStream
 import java.util.Locale
 
 private const val PREFERENCES_NAME = "translator_settings"
 private const val UI_LANGUAGE_KEY = "ui_language"
 private const val SYSTEM_LANGUAGE = "system"
 private const val TRANSLATION_IDLE_DELAY_MS = 500L
+private val supportedFileExtensions = setOf("txt", "odt", "odp", "docx", "pptx", "epub", "html", "srt", "pdf")
+private val supportedFileMimeTypes = arrayOf(
+    "text/plain", "text/html", "application/pdf", "application/epub+zip", "application/vnd.oasis.opendocument.text",
+    "application/vnd.oasis.opendocument.presentation", "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation", "application/x-subrip", "application/octet-stream"
+)
 
 private val uiLanguages = listOf(
     SYSTEM_LANGUAGE to null,
@@ -114,6 +126,16 @@ class TranslatorViewModel : ViewModel() {
         private set
     var errorResourceId by mutableStateOf<Int?>(null)
         private set
+    var selectedFileName by mutableStateOf<String?>(null)
+        private set
+    var translatingFile by mutableStateOf(false)
+        private set
+    var fileError by mutableStateOf<String?>(null)
+        private set
+    var translatedFile by mutableStateOf<ByteArray?>(null)
+        private set
+    var translatedFileName by mutableStateOf<String?>(null)
+        private set
 
     init {
         viewModelScope.launch {
@@ -164,6 +186,57 @@ class TranslatorViewModel : ViewModel() {
             else -> allowedTargets.firstOrNull { it != source } ?: previousTarget
         }
         scheduleTranslation()
+    }
+
+    fun selectFile(name: String) {
+        selectedFileName = name
+        translatedFile = null
+        translatedFileName = null
+        fileError = null
+    }
+
+    fun translateFile(context: Context, uri: Uri) {
+        val name = selectedFileName ?: return
+        val extension = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        if (extension !in supportedFileExtensions) {
+            fileError = context.getString(R.string.unsupported_file)
+            return
+        }
+        viewModelScope.launch {
+            translatingFile = true
+            fileError = null
+            try {
+                val sourceFile = File.createTempFile("translate_", ".tmp", context.cacheDir)
+                try {
+                    context.contentResolver.openInputStream(uri).use { inputStream ->
+                        checkNotNull(inputStream) { "Could not read selected file" }
+                        FileOutputStream(sourceFile).use { outputStream -> inputStream.copyTo(outputStream) }
+                    }
+                    translatedFile = api.translateFile(sourceFile, name, source, target)
+                    translatedFileName = "${name.substringBeforeLast('.', name)}_${target}.${extension}"
+                } finally {
+                    sourceFile.delete()
+                }
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                fileError = exception.message ?: context.getString(R.string.file_translation_failed)
+            } finally {
+                translatingFile = false
+            }
+        }
+    }
+
+    fun saveTranslatedFile(context: Context, uri: Uri) {
+        val bytes = translatedFile ?: return
+        viewModelScope.launch {
+            try {
+                context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                    ?: error("Could not save translated file")
+            } catch (exception: Exception) {
+                fileError = exception.message ?: context.getString(R.string.file_save_failed)
+            }
+        }
     }
 
     private fun scheduleTranslation() {
@@ -240,8 +313,23 @@ private fun TranslatorScreen(
     onUiLanguageSelected: (String) -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     var settingsOpen by remember { mutableStateOf(false) }
+    var fileMode by remember { mutableStateOf(false) }
     var inputFocused by remember { mutableStateOf(false) }
+    val openFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+                ?: uri.lastPathSegment?.substringAfterLast('/')
+                ?: context.getString(R.string.selected_file)
+            model.selectFile(name)
+            model.translateFile(context, uri)
+        }
+    }
+    val saveFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        if (uri != null) model.saveTranslatedFile(context, uri)
+    }
     val sourceChoices = listOf(
         Language("auto", stringResource(R.string.auto_detect), model.languages.map { it.code })
     ) + model.languages
@@ -290,6 +378,18 @@ private fun TranslatorScreen(
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                SegmentedButton(
+                    selected = !fileMode,
+                    onClick = { fileMode = false },
+                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
+                ) { Text(stringResource(R.string.text_mode)) }
+                SegmentedButton(
+                    selected = fileMode,
+                    onClick = { fileMode = true },
+                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
+                ) { Text(stringResource(R.string.files_mode)) }
+            }
             if (model.loadingLanguages && model.languages.isEmpty()) {
                 LinearProgressIndicator(Modifier.fillMaxWidth())
             }
@@ -312,6 +412,7 @@ private fun TranslatorScreen(
                     onSelect = model::selectTarget
                 )
             }
+            if (!fileMode) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -387,6 +488,45 @@ private fun TranslatorScreen(
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth()
             )
+            } else {
+                Card(modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.extraLarge) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth().padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(stringResource(R.string.file_translation_title), style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            stringResource(R.string.supported_formats),
+                            style = MaterialTheme.typography.bodySmall,
+                            textAlign = TextAlign.Center,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        OutlinedButton(
+                            onClick = { openFile.launch(supportedFileMimeTypes) },
+                            enabled = !model.translatingFile,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(model.selectedFileName ?: stringResource(R.string.choose_file))
+                        }
+                        if (model.translatingFile) {
+                            CircularProgressIndicator()
+                            Text(stringResource(R.string.translating_file), style = MaterialTheme.typography.bodyMedium)
+                        }
+                        model.translatedFile?.let {
+                            Button(
+                                onClick = { saveFile.launch(model.translatedFileName ?: "translated_file") },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(stringResource(R.string.save_translated_file))
+                            }
+                        }
+                        model.fileError?.let {
+                            Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            }
         }
     }
 }
