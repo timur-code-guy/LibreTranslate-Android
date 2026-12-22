@@ -3,7 +3,7 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-android { namespace = "com.libretranslate.app"; compileSdk = 37
+android { namespace = "com.libretranslate.app"; compileSdk = 35
     defaultConfig { applicationId = "com.libretranslate.app"; minSdk = 26; targetSdk = 35; versionCode = 5; versionName = "1.0.4" }
     signingConfigs { create("release") { storeFile = rootProject.file("signing/release.jks"); storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD"); keyAlias = System.getenv("ANDROID_KEY_ALIAS"); keyPassword = System.getenv("ANDROID_KEY_PASSWORD") } }
     buildTypes { release { signingConfig = signingConfigs.getByName("release"); isMinifyEnabled = false } }
@@ -25,7 +25,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("androidx.compose.material3:material3:1.3.1")
     implementation("androidx.compose.ui:ui:1.7.6")
-    implementation("com.squareup.okhttp3:okhttp:5.5.1")
+    implementation("com.squareup.okhttp3:okhttp:4.12.1")
     implementation("org.mozilla:rhino-runtime:1.7.15.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
 }
