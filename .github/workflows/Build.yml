@@ -67,11 +67,7 @@ jobs:
           RELEASE_TAG="v${APP_VERSION}"
           RELEASE_NOTES="See the project changelog for details."
           if [[ "$APP_VERSION" == "1.0.6" ]]; then
-            RELEASE_NOTES="What's new in 1.0.6:
-
-- Preview translated documents in the app, with scrolling and text selection for long documents.
-- Check for updates from the download icon and install a downloaded release with Android's confirmation.
-- Keep translated files available to save in their original format."
+            RELEASE_NOTES="What's new in 1.0.6: preview translated documents with scrolling and text selection; check and install app updates from the download icon; save translated files in their original format."
           fi
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" release.apk --clobber
