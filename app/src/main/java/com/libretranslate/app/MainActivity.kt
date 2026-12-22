@@ -498,9 +498,10 @@ private fun TranslatorScreen(
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    model.updateInfo?.releaseNotes?.takeIf { it.isNotBlank() }?.let { notes ->
-                        Text(notes, modifier = Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState()))
-                    } ?: if (model.updateInfo != null) {
+                    val releaseNotes = model.updateInfo?.releaseNotes?.takeIf { it.isNotBlank() }
+                    if (releaseNotes != null) {
+                        Text(releaseNotes, modifier = Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState()))
+                    } else if (model.updateInfo != null) {
                         Text(stringResource(R.string.update_whats_new_fallback))
                     } else if (model.updateError != null) {
                         Text(stringResource(R.string.update_check_failed))
