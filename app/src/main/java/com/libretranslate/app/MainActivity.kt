@@ -200,7 +200,10 @@ class TranslatorViewModel : ViewModel() {
     }
 
     fun checkForUpdates() {
-        if (checkingForUpdate) return
+        if (checkingForUpdate || downloadingUpdate) return
+        downloadedUpdate?.delete()
+        downloadedUpdate = null
+        updateInfo = null
         viewModelScope.launch {
             checkingForUpdate = true
             updateError = null
@@ -552,7 +555,10 @@ private fun TranslatorScreen(
                     Text("LibreTranslate", style = MaterialTheme.typography.headlineSmall)
                 },
                 actions = {
-                    IconButton(onClick = { updateDialogOpen = true }) {
+                    IconButton(onClick = {
+                        updateDialogOpen = true
+                        model.checkForUpdates()
+                    }) {
                         BadgedBox(badge = { if (model.updateInfo != null) Badge() }) {
                             Icon(
                                 painterResource(R.drawable.ic_update),
