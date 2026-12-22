@@ -1,6 +1,9 @@
 package com.libretranslate.app.data
 
+import android.content.Context as AndroidContext
+import android.text.Html
 import android.util.Base64
+import android.util.Xml
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Cookie
@@ -17,6 +20,14 @@ import org.mozilla.javascript.Context
 import org.mozilla.javascript.ScriptableObject
 import java.util.concurrent.TimeUnit
 import java.io.File
+import java.io.ByteArrayInputStream
+import java.io.StringReader
+import java.util.zip.ZipInputStream
+import org.xmlpull.v1.XmlPullParser
+import com.libretranslate.app.R
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.text.PDFTextStripper
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -139,6 +150,55 @@ class LibreTranslateApi {
             }
             error("File translation could not be verified. Please try again.")
         } }
+
+    suspend fun previewText(context: AndroidContext, bytes: ByteArray, fileName: String): String = withContext(Dispatchers.IO) {
+        when (fileName.substringAfterLast('.', "").lowercase()) {
+            "txt", "srt" -> String(bytes, Charsets.UTF_8)
+            "html" -> Html.fromHtml(String(bytes, Charsets.UTF_8), Html.FROM_HTML_MODE_LEGACY).toString()
+            "pdf" -> {
+                PDFBoxResourceLoader.init(context.applicationContext)
+                PDDocument.load(bytes).use { PDFTextStripper().getText(it) }
+            }
+            else -> {
+                val extension = fileName.substringAfterLast('.', "").lowercase()
+                val entries = mutableListOf<Pair<String, String>>()
+                ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
+                    var entry = zip.nextEntry
+                    while (entry != null) {
+                        val path = entry.name
+                        val supported = when (extension) {
+                            "docx" -> path == "word/document.xml"
+                            "pptx" -> path.matches(Regex("ppt/slides/slide\\d+\\.xml"))
+                            "odt", "odp" -> path == "content.xml"
+                            "epub" -> path.endsWith(".xhtml", true) || path.endsWith(".html", true) || path.endsWith(".htm", true)
+                            else -> false
+                        }
+                        if (supported) entries += path to zip.readBytes().toString(Charsets.UTF_8)
+                        zip.closeEntry()
+                        entry = zip.nextEntry
+                    }
+                }
+                val orderedEntries = when (extension) {
+                    "pptx" -> entries.sortedBy { it.first.substringAfterLast("slide").substringBefore('.').toIntOrNull() ?: Int.MAX_VALUE }
+                    else -> entries
+                }
+                orderedEntries.joinToString("\n\n") { (_, xml) -> extractXmlText(xml) }.trim()
+            }
+        }.ifBlank { context.getString(R.string.preview_empty) }
+    }
+
+    private fun extractXmlText(xml: String): String {
+        val parser = Xml.newPullParser()
+        parser.setInput(StringReader(xml))
+        val text = StringBuilder()
+        var event = parser.eventType
+        while (event != XmlPullParser.END_DOCUMENT) {
+            if (event == XmlPullParser.TEXT) text.append(parser.text)
+            if (event == XmlPullParser.END_TAG && parser.name in setOf("p", "h1", "h2", "h3", "div", "br")) text.append('\n')
+            event = parser.next()
+        }
+        return text.toString().replace(Regex("[ \\t]+\\n"), "\n").trim()
+    }
 
     private fun createSecret(): String {
         val home = Request.Builder().url("$base/").header("User-Agent", userAgent).build()

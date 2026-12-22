@@ -1,13 +1,16 @@
 package com.libretranslate.app
 
 import android.content.Context
+import android.content.Intent
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.clickable
@@ -16,6 +19,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,6 +40,8 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.libretranslate.app.data.Language
 import com.libretranslate.app.data.LibreTranslateApi
+import com.libretranslate.app.data.AppUpdate
+import com.libretranslate.app.data.AppUpdateRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -64,6 +72,8 @@ private val uiLanguages = listOf(
 )
 
 class MainActivity : ComponentActivity() {
+    private var installerFile: File? = null
+
     override fun attachBaseContext(newBase: Context) {
         val language = newBase.getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
             .getString(UI_LANGUAGE_KEY, SYSTEM_LANGUAGE) ?: SYSTEM_LANGUAGE
@@ -82,6 +92,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        File(cacheDir, "updates").deleteRecursively()
         val preferences = getSharedPreferences(PREFERENCES_NAME, Context.MODE_PRIVATE)
         setContent {
             var selectedUiLanguage by remember {
@@ -96,15 +107,37 @@ class MainActivity : ComponentActivity() {
                         selectedUiLanguage = language
                         preferences.edit().putString(UI_LANGUAGE_KEY, language).apply()
                         recreate()
-                    }
+                    },
+                    onInstallUpdate = ::installUpdate
                 )
             }
         }
     }
+
+    private fun installUpdate(file: File) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+            startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+            return
+        }
+        val uri = FileProvider.getUriForFile(this, "$packageName.provider", file)
+        installerFile = file
+        startActivity(Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        })
+    }
+
+    override fun onResume() {
+        super.onResume()
+        installerFile?.delete()
+        installerFile = null
+    }
+
 }
 
 class TranslatorViewModel : ViewModel() {
     private val api = LibreTranslateApi()
+    private val updateRepository = AppUpdateRepository()
     private var debounceJob: Job? = null
     private var translationRevision = 0L
 
@@ -134,10 +167,23 @@ class TranslatorViewModel : ViewModel() {
         private set
     var translatedFile by mutableStateOf<ByteArray?>(null)
         private set
+    var filePreview by mutableStateOf<String?>(null)
+        private set
     var translatedFileName by mutableStateOf<String?>(null)
+        private set
+    var updateInfo by mutableStateOf<AppUpdate?>(null)
+        private set
+    var checkingForUpdate by mutableStateOf(false)
+        private set
+    var downloadingUpdate by mutableStateOf(false)
+        private set
+    var downloadedUpdate by mutableStateOf<File?>(null)
+        private set
+    var updateError by mutableStateOf<String?>(null)
         private set
 
     init {
+        checkForUpdates()
         viewModelScope.launch {
             try {
                 languages = api.languages()
@@ -149,6 +195,39 @@ class TranslatorViewModel : ViewModel() {
                 error = exception.message ?: "Could not load languages"
             } finally {
                 loadingLanguages = false
+            }
+        }
+    }
+
+    fun checkForUpdates() {
+        if (checkingForUpdate) return
+        viewModelScope.launch {
+            checkingForUpdate = true
+            updateError = null
+            try {
+                updateInfo = updateRepository.latest(BuildConfig.VERSION_NAME)
+            } catch (exception: Exception) {
+                updateError = exception.message
+            } finally {
+                checkingForUpdate = false
+            }
+        }
+    }
+
+    fun downloadUpdate(context: Context) {
+        val update = updateInfo ?: return
+        if (downloadingUpdate) return
+        viewModelScope.launch {
+            downloadingUpdate = true
+            updateError = null
+            try {
+                val file = File(context.cacheDir, "updates/libretranslate-${update.version}.apk")
+                updateRepository.download(update, file)
+                downloadedUpdate = file
+            } catch (exception: Exception) {
+                updateError = exception.message ?: context.getString(R.string.update_download_failed)
+            } finally {
+                downloadingUpdate = false
             }
         }
     }
@@ -191,6 +270,7 @@ class TranslatorViewModel : ViewModel() {
     fun selectFile(name: String) {
         selectedFileName = name
         translatedFile = null
+        filePreview = null
         translatedFileName = null
         fileError = null
     }
@@ -212,8 +292,10 @@ class TranslatorViewModel : ViewModel() {
                         checkNotNull(inputStream) { "Could not read selected file" }
                         FileOutputStream(sourceFile).use { outputStream -> inputStream.copyTo(outputStream) }
                     }
-                    translatedFile = api.translateFile(sourceFile, name, source, target)
+                    val result = api.translateFile(sourceFile, name, source, target)
+                    translatedFile = result
                     translatedFileName = "${name.substringBeforeLast('.', name)}_${target}.${extension}"
+                    filePreview = api.previewText(context, result, translatedFileName!!)
                 } finally {
                     sourceFile.delete()
                 }
@@ -310,12 +392,15 @@ private fun LibreTranslateTheme(content: @Composable () -> Unit) {
 private fun TranslatorScreen(
     model: TranslatorViewModel,
     selectedUiLanguage: String,
-    onUiLanguageSelected: (String) -> Unit
+    onUiLanguageSelected: (String) -> Unit,
+    onInstallUpdate: (File) -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
     var settingsOpen by remember { mutableStateOf(false) }
     var fileMode by remember { mutableStateOf(false) }
+    var previewOpen by remember { mutableStateOf(false) }
+    var updateDialogOpen by remember { mutableStateOf(false) }
     var inputFocused by remember { mutableStateOf(false) }
     val openFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -347,6 +432,113 @@ private fun TranslatorScreen(
         )
     }
 
+    if (previewOpen && model.filePreview != null) {
+        Dialog(
+            onDismissRequest = { previewOpen = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(0.96f).fillMaxHeight(0.92f),
+                shape = MaterialTheme.shapes.extraLarge,
+                color = MaterialTheme.colorScheme.surface
+            ) {
+                Column(modifier = Modifier.fillMaxSize().padding(20.dp)) {
+                    Text(stringResource(R.string.preview_title), style = MaterialTheme.typography.titleLarge)
+                    Text(
+                        model.translatedFileName.orEmpty(),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp, bottom = 16.dp)
+                    )
+                    Surface(
+                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                        shape = MaterialTheme.shapes.large,
+                        color = MaterialTheme.colorScheme.surfaceVariant
+                    ) {
+                        SelectionContainer {
+                            Text(
+                                model.filePreview.orEmpty(),
+                                modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(onClick = { previewOpen = false }, modifier = Modifier.weight(1f)) {
+                            Text(stringResource(R.string.close))
+                        }
+                        Button(
+                            onClick = {
+                                previewOpen = false
+                                saveFile.launch(model.translatedFileName ?: "translated_file")
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text(stringResource(R.string.save_translated_file)) }
+                    }
+                }
+            }
+        }
+    }
+
+    if (updateDialogOpen) {
+        AlertDialog(
+            onDismissRequest = { if (!model.downloadingUpdate) updateDialogOpen = false },
+            title = {
+                Text(
+                    model.updateInfo?.let { stringResource(R.string.update_available, it.version) }
+                        ?: when {
+                            model.checkingForUpdate -> stringResource(R.string.checking_for_update)
+                            model.updateError != null -> stringResource(R.string.update_check_failed)
+                            else -> stringResource(R.string.app_is_up_to_date)
+                        }
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    model.updateInfo?.releaseNotes?.takeIf { it.isNotBlank() }?.let { notes ->
+                        Text(notes, modifier = Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState()))
+                    } ?: if (model.updateInfo != null) {
+                        Text(stringResource(R.string.update_whats_new_fallback))
+                    } else if (model.updateError != null) {
+                        Text(stringResource(R.string.update_check_failed))
+                    }
+                    if (model.updateInfo != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+                        Text(stringResource(R.string.allow_unknown_sources), style = MaterialTheme.typography.bodySmall)
+                    }
+                    model.updateError?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                    if (model.downloadingUpdate) {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                        Text(stringResource(R.string.downloading_update), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                if (model.updateInfo != null) {
+                    TextButton(
+                        enabled = !model.downloadingUpdate,
+                        onClick = {
+                            val downloaded = model.downloadedUpdate
+                            if (downloaded == null || !downloaded.exists()) model.downloadUpdate(context) else onInstallUpdate(downloaded)
+                        }
+                    ) {
+                        Text(if (model.downloadedUpdate?.exists() == true) stringResource(R.string.install_update) else stringResource(R.string.update_now))
+                    }
+                }
+                if (model.updateInfo == null && model.updateError != null && !model.checkingForUpdate) {
+                    TextButton(onClick = model::checkForUpdates) { Text(stringResource(R.string.retry)) }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { updateDialogOpen = false }, enabled = !model.downloadingUpdate) {
+                    Text(stringResource(R.string.close))
+                }
+            }
+        )
+    }
+
     Scaffold(
         topBar = {
             CenterAlignedTopAppBar(
@@ -357,6 +549,16 @@ private fun TranslatorScreen(
                 },
                 title = {
                     Text("LibreTranslate", style = MaterialTheme.typography.headlineSmall)
+                },
+                actions = {
+                    IconButton(onClick = { updateDialogOpen = true }) {
+                        BadgedBox(badge = { if (model.updateInfo != null) Badge() }) {
+                            Icon(
+                                painterResource(R.drawable.ic_update),
+                                contentDescription = stringResource(R.string.check_for_updates)
+                            )
+                        }
+                    }
                 }
             )
         },
@@ -514,11 +716,14 @@ private fun TranslatorScreen(
                             Text(stringResource(R.string.translating_file), style = MaterialTheme.typography.bodyMedium)
                         }
                         model.translatedFile?.let {
-                            Button(
-                                onClick = { saveFile.launch(model.translatedFileName ?: "translated_file") },
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(stringResource(R.string.save_translated_file))
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                OutlinedButton(onClick = { previewOpen = true }, modifier = Modifier.weight(1f)) {
+                                    Text(stringResource(R.string.preview_file))
+                                }
+                                Button(
+                                    onClick = { saveFile.launch(model.translatedFileName ?: "translated_file") },
+                                    modifier = Modifier.weight(1f)
+                                ) { Text(stringResource(R.string.save_translated_file)) }
                             }
                         }
                         model.fileError?.let {

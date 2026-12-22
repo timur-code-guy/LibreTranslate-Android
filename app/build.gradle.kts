@@ -4,7 +4,7 @@ plugins {
 }
 
 android { namespace = "com.libretranslate.app"; compileSdk = 35
-    defaultConfig { applicationId = "com.libretranslate.app"; minSdk = 26; targetSdk = 35; versionCode = 6; versionName = "1.0.5" }
+    defaultConfig { applicationId = "com.libretranslate.app"; minSdk = 26; targetSdk = 35; versionCode = 7; versionName = "1.0.6" }
     signingConfigs { create("release") { storeFile = rootProject.file("signing/release.jks"); storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD"); keyAlias = System.getenv("ANDROID_KEY_ALIAS"); keyPassword = System.getenv("ANDROID_KEY_PASSWORD") } }
     buildTypes { release { signingConfig = signingConfigs.getByName("release"); isMinifyEnabled = false } }
     buildFeatures { compose = true; buildConfig = true }
@@ -28,4 +28,5 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.1")
     implementation("org.mozilla:rhino-runtime:1.7.15.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
+    implementation("com.tom-roush:pdfbox-android:2.0.27.0")
 }
